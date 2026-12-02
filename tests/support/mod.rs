@@ -70,12 +70,12 @@ impl TestEnv {
         }
     }
 
-    /// Start `stream-to-parquet run`. Its messages go to `service-<n>.log`.
+    /// Start `stream-to-parquet ingest`. Its messages go to `service-<n>.log`.
     pub fn start_service(&self) -> Service {
         let n = self.starts.get();
         self.starts.set(n + 1);
         let child = Command::new(BIN)
-            .arg("run")
+            .arg("ingest")
             .arg(&self.config)
             .stderr(fs::File::create(self.log_path(n)).unwrap())
             .spawn()
@@ -133,7 +133,7 @@ impl TestEnv {
 // The service and the publisher
 // ---------------------------------------------------------------------------
 
-/// A running `stream-to-parquet run`. It is killed when this value is dropped.
+/// A running `stream-to-parquet ingest`. It is killed when this value is dropped.
 pub struct Service(Process);
 
 impl Service {

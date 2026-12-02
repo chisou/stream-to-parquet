@@ -9,14 +9,14 @@ use std::process::ExitCode;
 use anyhow::Result;
 
 const USAGE: &str = "usage:
-  stream-to-parquet run <config.toml>     ingest MQTT messages into the WAL
+  stream-to-parquet ingest <config.toml>  write MQTT messages to the WAL
   stream-to-parquet convert <config.toml> turn sealed WAL segments into Parquet files
   stream-to-parquet dump <segment-file>   print the records of a WAL segment";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["run", config] => config::Config::load(Path::new(config)).and_then(|c| mqtt::run(&c)),
+        ["ingest", config] => config::Config::load(Path::new(config)).and_then(|c| mqtt::run(&c)),
         ["convert", config] => config::Config::load(Path::new(config)).and_then(|c| convert::run(&c)),
         ["dump", segment] => dump(Path::new(segment)),
         _ => {

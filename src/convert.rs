@@ -253,7 +253,7 @@ enum Resolved {
 }
 
 /// Look up every `$name` in the segment header. Record fields come first,
-/// then statics (ADR 5), then the built-ins. Done once per segment, so a
+/// then statics (ADR 3), then the built-ins. Done once per segment, so a
 /// misspelled name fails before any record is read.
 fn resolve(columns: &[Column], header: &SegmentHeader) -> Result<Vec<Planned>> {
     columns
@@ -699,8 +699,8 @@ mod tests {
     use tempfile::tempdir;
 
     const TS: u64 = 86_400_000 + 5_000;
-    const NAME: &str = "seg-0000000000000000-1.wal";
-    const PARQUET: &str = "seg-0000000000000000-1.parquet";
+    const NAME: &str = "seg-0000000000000000-1970-01-02.wal";
+    const PARQUET: &str = "seg-0000000000000000-1970-01-02.parquet";
 
     fn header(fields: &[&str]) -> SegmentHeader {
         SegmentHeader {
@@ -943,7 +943,7 @@ mod tests {
             wal.commit().unwrap();
             std::mem::forget(wal); // like a crash: the segment stays `.open`
         }
-        let open = wal_dir.path().join("seg-0000000000000000-1.wal.open");
+        let open = wal_dir.path().join("seg-0000000000000000-1970-01-02.wal.open");
         let len = fs::metadata(&open).unwrap().len();
         fs::OpenOptions::new().write(true).open(&open).unwrap().set_len(len - 3).unwrap(); // torn record
         drop(Wal::open(wal_dir.path(), &header(&["topic"])).unwrap()); // recovery seals it

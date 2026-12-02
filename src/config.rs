@@ -12,8 +12,8 @@
 //!   credentials means "no authentication", no `json.explode` means "one row
 //!   per message".
 //! * Tuning settings (`parquet.compression`) are optional with a documented
-//!   default, which is resolved in one place in code. `config.example.toml`
-//!   lists them with their defaults, and `convert` logs the values it uses.
+//!   default, which is resolved in one place in code. `configuration.md`
+//!   documents every setting, and `convert` logs the values it uses.
 //!
 //! Exactly one of `[csv]` and `[json]` must be present, like one input table
 //! (`[mqtt]`) selects the transport.
@@ -357,11 +357,37 @@ impl Config {
 mod tests {
     use super::*;
 
-    const EXAMPLE: &str = include_str!("../config.example.toml");
+    const DOC: &str = include_str!("../docs/configuration.md");
+
+    /// The `toml` code blocks of `configuration.md`, each a complete config.
+    fn doc_examples() -> Vec<&'static str> {
+        DOC.split("```toml\n").skip(1).map(|block| block.split("```").next().unwrap()).collect()
+    }
+
+    /// The first example of `configuration.md` (CSV). The tests below derive
+    /// their variants from it.
+    fn example() -> &'static str {
+        doc_examples()[0]
+    }
 
     #[test]
-    fn example_config_is_valid() {
-        Config::parse(EXAMPLE).unwrap();
+    fn the_documented_examples_are_valid() {
+        let examples = doc_examples();
+        assert_eq!(examples.len(), 2, "expected a CSV and a JSON example");
+        for text in examples {
+            Config::parse(text).unwrap_or_else(|e| panic!("{e:#}\n{text}"));
+        }
+    }
+
+    #[test]
+    fn every_setting_is_documented() {
+        // Each setting appears as `name` in a table of configuration.md.
+        for name in [
+            "dir", "max_batch", "host", "port", "client_id", "topics", "keep_alive_secs",
+            "username", "password", "compression", "csv.delimiter", "json.explode",
+        ] {
+            assert!(DOC.contains(&format!("`{name}`")), "{name} is not documented");
+        }
     }
 
     #[test]
@@ -369,7 +395,7 @@ mod tests {
         // Removing any non-optional line from the example must fail. The
         // lines of the mapping are columns, not settings: any one can go.
         let mut in_mapping = false;
-        for line in EXAMPLE.lines() {
+        for line in example().lines() {
             let line = line.trim();
             if line.starts_with('[') {
                 in_mapping = line == "[csv.mapping]";
@@ -378,29 +404,29 @@ mod tests {
                 continue;
             }
             let without: String =
-                EXAMPLE.lines().filter(|l| l.trim() != line).map(|l| format!("{l}\n")).collect();
+                example().lines().filter(|l| l.trim() != line).map(|l| format!("{l}\n")).collect();
             assert!(Config::parse(&without).is_err(), "config without `{line}` was accepted");
         }
     }
 
     #[test]
     fn compression_is_optional_and_checked() {
-        let cfg = Config::parse(EXAMPLE).unwrap();
+        let cfg = Config::parse(example()).unwrap();
         assert_eq!(cfg.parquet.compression(), (DEFAULT_COMPRESSION, true));
         for (name, expected) in
             [("none", Compression::None), ("snappy", Compression::Snappy), ("zstd", Compression::Zstd)]
         {
-            let text = EXAMPLE.replace("# compression =", "compression =").replace("\"zstd\"", &format!("\"{name}\""));
+            let text = example().replace("# compression =", "compression =").replace("\"zstd\"", &format!("\"{name}\""));
             let cfg = Config::parse(&text).unwrap();
             assert_eq!(cfg.parquet.compression(), (expected, false), "{name}");
         }
-        let bad = EXAMPLE.replace("# compression =", "compression =").replace("\"zstd\"", "\"gzip\"");
+        let bad = example().replace("# compression =", "compression =").replace("\"zstd\"", "\"gzip\"");
         assert!(Config::parse(&bad).is_err());
     }
 
     #[test]
     fn credentials_must_come_in_pairs() {
-        let only_user = EXAMPLE.replace("# username", "username");
+        let only_user = example().replace("# username", "username");
         assert!(Config::parse(&only_user).is_err());
         let both = only_user.replace("# password", "password");
         Config::parse(&both).unwrap();
@@ -408,9 +434,9 @@ mod tests {
 
     /// The example config with its mapping replaced by `lines`.
     fn with_mapping(lines: &str) -> String {
-        let start = EXAMPLE.find("[csv.mapping]").unwrap();
-        let end = EXAMPLE.find("[parquet]").unwrap();
-        format!("{}[csv.mapping]\n{lines}\n\n{}", &EXAMPLE[..start], &EXAMPLE[end..])
+        let start = example().find("[csv.mapping]").unwrap();
+        let end = example().find("[parquet]").unwrap();
+        format!("{}[csv.mapping]\n{lines}\n\n{}", &example()[..start], &example()[end..])
     }
 
     #[test]
@@ -447,9 +473,9 @@ mod tests {
 
     /// The example config with its `[csv]` part replaced by `json`.
     fn with_json(json: &str) -> String {
-        let start = EXAMPLE.find("\n[csv]\n").unwrap() + 1;
-        let end = EXAMPLE.find("[parquet]").unwrap();
-        format!("{}{json}\n\n{}", &EXAMPLE[..start], &EXAMPLE[end..])
+        let start = example().find("\n[csv]\n").unwrap() + 1;
+        let end = example().find("[parquet]").unwrap();
+        format!("{}{json}\n\n{}", &example()[..start], &example()[end..])
     }
 
     #[test]
@@ -483,12 +509,13 @@ mod tests {
     #[test]
     fn exactly_one_payload_format() {
         let both = format!(
-            "{EXAMPLE}\n[json]\n[json.mapping]\nt = {{ source = \"/t\", type = \"f64\" }}\n"
+            "{}\n[json]\n[json.mapping]\nt = {{ source = \"/t\", type = \"f64\" }}\n",
+            example()
         );
         assert!(Config::parse(&both).is_err());
-        let start = EXAMPLE.find("\n[csv]\n").unwrap() + 1;
-        let end = EXAMPLE.find("[parquet]").unwrap();
-        let neither = format!("{}{}", &EXAMPLE[..start], &EXAMPLE[end..]);
+        let start = example().find("\n[csv]\n").unwrap() + 1;
+        let end = example().find("[parquet]").unwrap();
+        let neither = format!("{}{}", &example()[..start], &example()[end..]);
         assert!(Config::parse(&neither).is_err());
     }
 
@@ -511,8 +538,8 @@ mod tests {
 
     #[test]
     fn the_delimiter_is_one_character() {
-        assert!(Config::parse(&EXAMPLE.replace("delimiter = \",\"", "delimiter = \";;\"")).is_err());
-        assert!(Config::parse(&EXAMPLE.replace("delimiter = \",\"", "delimiter = \"\"")).is_err());
-        Config::parse(&EXAMPLE.replace("delimiter = \",\"", "delimiter = \";\"")).unwrap();
+        assert!(Config::parse(&example().replace("delimiter = \",\"", "delimiter = \";;\"")).is_err());
+        assert!(Config::parse(&example().replace("delimiter = \",\"", "delimiter = \"\"")).is_err());
+        Config::parse(&example().replace("delimiter = \",\"", "delimiter = \";\"")).unwrap();
     }
 }

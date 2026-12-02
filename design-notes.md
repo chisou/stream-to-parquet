@@ -1,5 +1,9 @@
 # Design notes
 
+## Mission statement
+
+## Design principles
+
 Bullets to cover in the design document later. Decisions with alternatives belong in `adr.md`, ideas for later in `dev-ideas.md`. This file holds what the design document must explain.
 
 ## Stopping the service
@@ -7,7 +11,7 @@ Bullets to cover in the design document later. Decisions with alternatives belon
 - A crash is a valid way to stop. `kill -9`, an OOM kill, SIGTERM from `systemctl stop` (not handled), and power loss are all safe. No shutdown step is needed.
 - Why it is safe: every acknowledged message was fsynced before its ack, and the source redelivers every message that was not acknowledged. Recovery on the next start truncates a torn tail and seals the segment.
 - The costs: a recovery log line on the next start, and a possible duplicate (a message that was fsynced but not yet acknowledged when the process died is delivered again).
-- Related: graceful shutdown in `dev-ideas.md`, ADR 7 and 8 (a failed fsync relies on the same recovery).
+- Related: graceful shutdown in `dev-ideas.md`, ADR 8 (a failed fsync relies on the same recovery).
 
 ## Converter handover
 
@@ -40,5 +44,5 @@ Bullets to cover in the design document later. Decisions with alternatives belon
 ## Compression and tuning settings
 
 - Tuning settings are optional with a default that is fixed in code. `parquet.compression` is the first (`none`, `snappy`, `zstd`; default `zstd`). Settings that describe the deployment (paths, hosts, topics, the mapping) have no default.
-- `config.example.toml` lists every tuning setting commented out with its default, and `convert` logs the values it uses (`convert: compression = zstd (default)`), so the defaults are visible without being written into every config file.
+- `configuration.md` documents every setting with its default, and `convert` logs the values it uses (`convert: compression = zstd (default)`), so the defaults are visible without being written into every config file.
 - Measured on 1M random JSON documents (180 MB of WAL): 35.0 MB uncompressed, 30.5 MB snappy, 25.6 MB zstd. Conversion time was the same for all three (about 2.0 s), because parsing the JSON dominates. This is one data set; real payloads will compress differently.

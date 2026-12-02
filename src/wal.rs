@@ -7,7 +7,9 @@
 //!
 //! * `<seq>` is a zero-padded, strictly increasing number. It is the identity
 //!   and the ordering of a segment. The clock is never used for ordering.
-//! * `<day>` is the UTC day number (days since 1970-01-01). Informational only.
+//! * `<day>` is the UTC date the segment was started, such as `2026-11-30`.
+//!   Informational only. Older segments carry the UTC day number (days since
+//!   1970-01-01) instead; both are read the same way.
 //!
 //! # Format (version 2)
 //!
@@ -86,9 +88,27 @@ pub fn day_of(ts_ms: u64) -> u64 {
     ts_ms / MS_PER_DAY
 }
 
-/// An fsync failed. Always fatal (see `Wal::commit`); `main` maps it to a
-/// dedicated exit code. Every fsync in this module goes through `fsync`,
+/// A UTC day number as an ISO date, such as `2026-11-30`, for file names.
+fn iso_date(day: u64) -> String {
+    let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("valid date");
+    let date = epoch + chrono::Days::new(day);
+    date.format("%Y-%m-%d").to_string()
+}
+
+/// An fsync failed. Always fatal (see `Wal::commit` and ADR 8); `main` maps it
+/// to a dedicated exit code. Every fsync in this module goes through `fsync`,
 /// `fsync_data` or `sync_dir`, so none can fail with a different error type.
+///
+/// The error is propagated with `?` up to `main`, never caught on the way, and
+/// never turned into a panic (exit code 101, a backtrace meant for bugs) or an
+/// abort (no destructors, a possible core dump). On the way out:
+///
+/// * Pending messages are never acked: acks follow only a successful commit.
+/// * Dropping the `Wal` flushes its `BufWriter` to the OS without fsync. That
+///   is harmless, because those records were never acked.
+/// * The MQTT socket closes without DISCONNECT, so the broker keeps the
+///   session and redelivers unacked messages. Acks still queued in rumqttc
+///   for an earlier commit may be lost; those messages come back as duplicates.
 #[derive(Debug)]
 pub struct FsyncFailed {
     pub path: PathBuf,
@@ -370,8 +390,9 @@ impl Wal {
         // once per segment, so the extra fsync costs nothing noticeable.
         write_next_seq(&self.dir, seq + 1)?;
         self.next_seq = seq + 1;
-        let open_path = self.dir.join(format!("seg-{seq:016}-{day}.wal.open"));
-        let sealed_path = self.dir.join(format!("seg-{seq:016}-{day}.wal"));
+        let date = iso_date(day);
+        let open_path = self.dir.join(format!("seg-{seq:016}-{date}.wal.open"));
+        let sealed_path = self.dir.join(format!("seg-{seq:016}-{date}.wal"));
 
         let file = OpenOptions::new()
             .write(true)
@@ -415,7 +436,9 @@ fn write_next_seq(dir: &Path, value: u64) -> Result<()> {
     sync_dir(dir)
 }
 
-/// Sequence number from a file name like `seg-0000000000000042-20409.wal`.
+/// Sequence number from a file name like `seg-0000000000000042-2026-11-30.wal`.
+/// Only the part after `seg-` up to the first `-` counts, so older names with
+/// a day number (`seg-0000000000000042-20409.wal`) are read the same way.
 fn parse_seq(name: &str) -> Option<u64> {
     if !(name.ends_with(".wal") || name.ends_with(".wal.open")) {
         return None;
@@ -649,6 +672,15 @@ mod tests {
     }
 
     #[test]
+    fn file_names_carry_an_iso_date_and_old_names_still_parse() {
+        assert_eq!(iso_date(0), "1970-01-01");
+        assert_eq!(iso_date(20_787), "2026-11-30");
+        assert_eq!(parse_seq("seg-0000000000000042-2026-11-30.wal"), Some(42));
+        assert_eq!(parse_seq("seg-0000000000000042-2026-11-30.wal.open"), Some(42));
+        assert_eq!(parse_seq("seg-0000000000000042-20787.wal"), Some(42));
+    }
+
+    #[test]
     fn roundtrip() {
         let dir = tempdir().unwrap();
         let mut wal = Wal::open(dir.path(), &header()).unwrap();
@@ -659,7 +691,7 @@ mod tests {
         wal.seal_current().unwrap();
 
         let files = names(dir.path());
-        assert_eq!(files, vec!["seg-0000000000000000-1.wal"]);
+        assert_eq!(files, vec!["seg-0000000000000000-1970-01-02.wal"]);
         let (records, scan) = read_all(&dir.path().join(&files[0]));
         assert_eq!(records, vec![rec(DAY1, 0), rec(DAY1, 1), rec(DAY1, 2)]);
         assert_eq!(scan.header, Some(header()));
@@ -678,7 +710,7 @@ mod tests {
         wal.commit().unwrap();
         wal.seal_current().unwrap();
 
-        let path = dir.path().join("seg-0000000000000000-1.wal");
+        let path = dir.path().join("seg-0000000000000000-1970-01-02.wal");
         let header_len = static_only.encode().unwrap().len() as u64;
         // frame (len + crc) + timestamp + payload
         assert_eq!(fs::metadata(&path).unwrap().len(), header_len + 8 + 8 + 9);
@@ -716,7 +748,7 @@ mod tests {
 
         assert_eq!(
             names(dir.path()),
-            vec!["seg-0000000000000000-1.wal", "seg-0000000000000001-2.wal.open"]
+            vec!["seg-0000000000000000-1970-01-02.wal", "seg-0000000000000001-1970-01-03.wal.open"]
         );
     }
 
@@ -727,9 +759,9 @@ mod tests {
         append(&mut wal, &rec(DAY1, 1));
         wal.commit().unwrap();
         wal.rotate_if_needed(DAY1 + 1000).unwrap();
-        assert_eq!(names(dir.path()), vec!["seg-0000000000000000-1.wal.open"]);
+        assert_eq!(names(dir.path()), vec!["seg-0000000000000000-1970-01-02.wal.open"]);
         wal.rotate_if_needed(DAY2).unwrap();
-        assert_eq!(names(dir.path()), vec!["seg-0000000000000000-1.wal"]);
+        assert_eq!(names(dir.path()), vec!["seg-0000000000000000-1970-01-02.wal"]);
     }
 
     #[test]
@@ -743,15 +775,15 @@ mod tests {
             // simulate a crash in the middle of the third record
             append(&mut wal, &rec(DAY1, 3));
             wal.commit().unwrap();
-            let path = dir.path().join("seg-0000000000000000-1.wal.open");
+            let path = dir.path().join("seg-0000000000000000-1970-01-02.wal.open");
             let len = fs::metadata(&path).unwrap().len();
             OpenOptions::new().write(true).open(&path).unwrap().set_len(len - 5).unwrap();
             std::mem::forget(wal); // no Drop-time flush, like a crash
         }
 
         let wal = Wal::open(dir.path(), &header()).unwrap();
-        assert_eq!(names(dir.path()), vec!["seg-0000000000000000-1.wal"]);
-        let (records, scan) = read_all(&dir.path().join("seg-0000000000000000-1.wal"));
+        assert_eq!(names(dir.path()), vec!["seg-0000000000000000-1970-01-02.wal"]);
+        let (records, scan) = read_all(&dir.path().join("seg-0000000000000000-1970-01-02.wal"));
         assert_eq!(records, vec![rec(DAY1, 1), rec(DAY1, 2)]);
         assert!(scan.clean);
         assert_eq!(wal.next_seq, 1);
@@ -760,7 +792,7 @@ mod tests {
     #[test]
     fn recovery_removes_a_segment_with_a_torn_header() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("seg-0000000000000000-1.wal.open");
+        let path = dir.path().join("seg-0000000000000000-1970-01-02.wal.open");
         let full = header().encode().unwrap();
         fs::write(&path, &full[..full.len() - 3]).unwrap();
 
@@ -771,26 +803,26 @@ mod tests {
     #[test]
     fn recovery_refuses_a_damaged_header_with_data_after_it() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("seg-0000000000000000-1.wal.open");
+        let path = dir.path().join("seg-0000000000000000-1970-01-02.wal.open");
         let mut bytes = header().encode().unwrap();
         bytes[14] ^= 0xff; // inside the header body
         bytes.extend_from_slice(&[0u8; 40]); // looks like records follow
         fs::write(&path, bytes).unwrap();
 
         assert!(Wal::open(dir.path(), &header()).is_err());
-        assert_eq!(names(dir.path()), vec!["seg-0000000000000000-1.wal.open"]);
+        assert_eq!(names(dir.path()), vec!["seg-0000000000000000-1970-01-02.wal.open"]);
     }
 
     #[test]
     fn unknown_version_is_an_error_not_damage() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("seg-0000000000000000-1.wal.open");
+        let path = dir.path().join("seg-0000000000000000-1970-01-02.wal.open");
         let mut bytes = header().encode().unwrap();
         bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
         fs::write(&path, bytes).unwrap();
 
         assert!(Wal::open(dir.path(), &header()).is_err());
-        assert_eq!(names(dir.path()), vec!["seg-0000000000000000-1.wal.open"]);
+        assert_eq!(names(dir.path()), vec!["seg-0000000000000000-1970-01-02.wal.open"]);
     }
 
     #[test]
@@ -803,7 +835,7 @@ mod tests {
         wal.commit().unwrap();
         wal.seal_current().unwrap();
 
-        let path = dir.path().join("seg-0000000000000000-1.wal");
+        let path = dir.path().join("seg-0000000000000000-1970-01-02.wal");
         let mut bytes = fs::read(&path).unwrap();
         let header_len = header().encode().unwrap().len();
         let first_record_len = 8 + 8 + (2 + 3) + 10; // frame, ts, "t/0", payload
@@ -867,7 +899,7 @@ mod tests {
         wal.commit().unwrap();
         assert_eq!(
             names(dir.path()),
-            vec!["seg-0000000000000000-1.wal", "seg-0000000000000001-1.wal.open"]
+            vec!["seg-0000000000000000-1970-01-02.wal", "seg-0000000000000001-1970-01-02.wal.open"]
         );
     }
 
@@ -882,9 +914,9 @@ mod tests {
     fn numbering_continues_after_every_segment_was_deleted() {
         let dir = tempdir().unwrap();
         write_one_sealed_segment(dir.path());
-        fs::remove_file(dir.path().join("seg-0000000000000000-1.wal")).unwrap(); // like the converter
+        fs::remove_file(dir.path().join("seg-0000000000000000-1970-01-02.wal")).unwrap(); // like the converter
         write_one_sealed_segment(dir.path());
-        assert_eq!(names(dir.path()), vec!["seg-0000000000000001-1.wal"]);
+        assert_eq!(names(dir.path()), vec!["seg-0000000000000001-1970-01-02.wal"]);
     }
 
     #[test]
@@ -893,7 +925,7 @@ mod tests {
         write_one_sealed_segment(dir.path());
         fs::remove_file(dir.path().join(SEQ_FILE)).unwrap();
         write_one_sealed_segment(dir.path());
-        assert_eq!(names(dir.path()), vec!["seg-0000000000000000-1.wal", "seg-0000000000000001-1.wal"]);
+        assert_eq!(names(dir.path()), vec!["seg-0000000000000000-1970-01-02.wal", "seg-0000000000000001-1970-01-02.wal"]);
     }
 
     #[test]
